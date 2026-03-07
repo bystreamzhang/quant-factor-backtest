@@ -133,3 +133,40 @@ time.sleep(0.3)  # 每次请求间隔0.3秒
 ```
 
 **经验**: 爬取金融数据时应注意频率控制。可进一步优化为失败自动重试（exponential backoff）。
+
+---
+
+## Bug #6: matplotlib图表中文显示为方框
+
+**现象**: 运行Jupyter Notebook生成的4张分析图表（因子分布、IC时序、分层回测、策略净值）中，所有中文标题、轴标签、图例均显示为空心方框"□□□"，英文和数字正常显示。
+
+**排查过程**:
+1. 系统已安装SimHei、Microsoft YaHei等中文字体（通过 `fc-list` 和 `fm.fontManager.ttflist` 确认）
+2. `fm.findfont(FontProperties(family='SimHei'))` 能正确解析到 `C:\Windows\Fonts\simhei.ttf`
+3. 单独运行Python脚本（`plt.rcParams['font.sans-serif'] = ['SimHei']`）时中文显示正常
+4. **关键发现**: 通过 `jupyter nbconvert --execute` 执行notebook时中文仍为方框，与直接运行脚本行为不一致
+5. 进一步排查发现：notebook中使用了 `plt.style.use('seaborn-v0_8-whitegrid')`，**该调用会重置 `font.sans-serif` 等字体相关的rcParams**，覆盖后续的中文字体配置
+6. 同时 matplotlib 的字体缓存（`fontlist-v390.json`）可能记录了旧的字体索引，导致 `SimHei` 无法被正确识别
+
+**根因**: `plt.style.use()` 会加载样式文件并覆盖当前所有rcParams，若在 `style.use()` 之前设置了 `font.sans-serif`，字体设置会被样式文件重置为默认值（不含中文字体）。此外，matplotlib字体缓存损坏或过期也会导致已安装的字体无法被发现。
+
+**修复**: `notebooks/analysis.ipynb` 初始化单元格，调整配置顺序并显式注册字体文件
+```python
+# 修复前（style.use 在字体设置之后，或字体设置在 style.use 之前）
+plt.rcParams['font.sans-serif'] = ['SimHei', 'Microsoft YaHei']
+plt.rcParams['axes.unicode_minus'] = False
+plt.style.use('seaborn-v0_8-whitegrid')   # ← 此行覆盖了上面的字体设置
+
+# 修复后：先应用样式，再设置字体；并显式注册字体文件
+plt.style.use('seaborn-v0_8-whitegrid')
+fm.fontManager.addfont('C:/Windows/Fonts/simhei.ttf')  # 显式注册，绕过缓存问题
+plt.rcParams['font.sans-serif'] = ['SimHei', 'Microsoft YaHei']
+plt.rcParams['axes.unicode_minus'] = False
+```
+
+同时清除过期的字体缓存文件 `C:\Users\ZNBC\.matplotlib\fontlist-v390.json`。
+
+**经验**:
+- `plt.style.use()` 必须在字体设置**之前**调用，否则样式会覆盖字体配置
+- 在不确定字体缓存状态时，使用 `fm.fontManager.addfont()` 显式注册字体文件是最可靠的方式
+- matplotlib字体缓存损坏时可手动删除 `~/.matplotlib/fontlist-*.json` 文件，下次运行会自动重建
